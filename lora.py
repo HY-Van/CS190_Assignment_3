@@ -63,18 +63,18 @@ class LoRALinear(nn.Module):
 
         in_features = base_layer.in_features
         out_features = base_layer.out_features
-        dtype = base_layer.weight.dtype
         device = base_layer.weight.device
 
-        self.lora_A = nn.Parameter(torch.empty((self.r, in_features), device=device, dtype=dtype))
-        self.lora_B = nn.Parameter(torch.zeros((out_features, self.r), device=device, dtype=dtype))
+        self.lora_A = nn.Parameter(torch.empty((self.r, in_features), device=device, dtype=torch.float32))
+        self.lora_B = nn.Parameter(torch.zeros((out_features, self.r), device=device, dtype=torch.float32))
         nn.init.kaiming_uniform_(self.lora_A, a=5**0.5)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         result = self.base_layer(x)
-        update = F.linear(self.dropout(x), self.lora_A)
+        dropped = self.dropout(x).to(self.lora_A.dtype)
+        update = F.linear(dropped, self.lora_A)
         update = F.linear(update, self.lora_B) * self.scaling
-        return result + update
+        return result + update.to(result.dtype)
 
 
 def freeze_model(model: nn.Module) -> None:

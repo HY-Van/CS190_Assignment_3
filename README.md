@@ -11,6 +11,7 @@ bash hf_download.sh
 ```
 
 If Hugging Face authentication is needed, set `HF_TOKEN` in the shell before running `hf_download.sh`.
+The local GSM8K dataset is expected at `./datasets/gsm8k`.
 
 ## Train
 
@@ -18,6 +19,14 @@ If Hugging Face authentication is needed, set `HF_TOKEN` in the shell before run
 cd /2022533145/CS190/Assignment_3
 CUDA_VISIBLE_DEVICES=3 python3 train.py
 ```
+
+For experiments that intentionally train on the GSM8K test split, use a separate output directory:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 python3 train.py --split test --output_dir ./outputs/qwen25_7b_gsm8k_lora_test_split
+```
+
+Do not use a model trained on the test split for the official submission.
 
 Default LoRA hyperparameters:
 
@@ -29,13 +38,14 @@ Default LoRA hyperparameters:
 Default training details:
 
 - base model: `Qwen/Qwen2.5-7B`, loaded from `./Qwen2.5-7B`
-- dataset: `openai/gsm8k`, `main` train split only
+- dataset: local `./datasets/gsm8k/main/train-00000-of-00001.parquet`
 - epochs: 3
 - batch size: 2
 - gradient accumulation: 8
 - learning rate: `2e-4`
 - max sequence length: 1024
 - hardware: NVIDIA H20 GPU
+- stability: LoRA weights are trained in fp32; AdamW and gradient clipping use non-fused/non-foreach paths by default.
 
 The final adapter is saved to:
 
@@ -64,4 +74,4 @@ This writes `results.jsonl` with one row per validation example:
 
 `evaluate.py` also updates the final accuracy line below.
 
-Final accuracy: to be filled after running the full training and evaluation.
+Final accuracy: 79.0000% (79/100)

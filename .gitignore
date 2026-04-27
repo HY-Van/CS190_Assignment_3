@@ -2,3 +2,5 @@ datasets/
 Qwen2.5-7B/
 hf_cache/
 hf_download.sh
+outputs/
+__pycache__/

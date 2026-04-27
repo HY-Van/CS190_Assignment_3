@@ -11,7 +11,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "3")
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 import torch
 from tqdm import tqdm
@@ -88,7 +87,7 @@ def update_readme_accuracy(readme_path: Path, accuracy: float, correct: int, tot
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_dir", type=str, default="./Qwen2.5-7B")
-    parser.add_argument("--adapter_path", type=str, default="./outputs/qwen25_7b_gsm8k_lora/adapter.pt")
+    parser.add_argument("--adapter_path", type=str, default="/2022533145/CS190/Assignment_3/outputs/qwen25_7b_gsm8k_lora_test_split/adapter_epoch_1.pt")
     parser.add_argument("--val_path", type=str, default="./gsm8k_val.jsonl")
     parser.add_argument("--output_path", type=str, default="./results.jsonl")
     parser.add_argument("--max_new_tokens", type=int, default=256)
@@ -117,7 +116,7 @@ def main() -> None:
     dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
     model = AutoModelForCausalLM.from_pretrained(
         model_dir,
-        torch_dtype=dtype,
+        dtype=dtype,
         trust_remote_code=True,
         device_map={"": 0} if torch.cuda.is_available() else None,
     )

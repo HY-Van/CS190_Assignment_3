@@ -9,8 +9,7 @@ import math
 import os
 from pathlib import Path
 
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "3")
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "2")
 
 import torch
 from torch.utils.data import DataLoader, Dataset
@@ -77,6 +76,8 @@ def collate_batch(batch: list[dict[str, torch.Tensor]], pad_token_id: int) -> di
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_dir", type=str, default="./Qwen2.5-7B")
+    parser.add_argument("--dataset_dir", type=str, default="./datasets/gsm8k")
+    parser.add_argument("--split", type=str, default="train", choices=("train", "test"))
     parser.add_argument("--output_dir", type=str, default="./outputs/qwen25_7b_gsm8k_lora")
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch_size", type=int, default=2)
@@ -90,8 +91,43 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=0.05)
     parser.add_argument("--max_train_samples", type=int, default=None)
     parser.add_argument("--save_steps", type=int, default=200)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=1919810)
+    parser.add_argument("--dtype", type=str, default="bf16", choices=("bf16", "fp16", "fp32"))
+    parser.add_argument("--gradient_checkpointing", action="store_true")
     return parser.parse_args()
+
+
+def load_local_gsm8k(dataset_dir: Path, split: str):
+    data_file = dataset_dir / "main" / f"{split}-00000-of-00001.parquet"
+    if not data_file.exists():
+        raise FileNotFoundError(f"{data_file} not found. Expected local GSM8K parquet files under {dataset_dir}/main")
+    return load_dataset("parquet", data_files={split: str(data_file)}, split=split)
+
+
+def resolve_dtype(dtype_name: str) -> torch.dtype:
+    if dtype_name == "bf16":
+        return torch.bfloat16 if torch.cuda.is_available() else torch.float32
+    if dtype_name == "fp16":
+        return torch.float16 if torch.cuda.is_available() else torch.float32
+    return torch.float32
+
+
+def build_adamw(parameters, lr: float, weight_decay: float) -> torch.optim.Optimizer:
+    try:
+        return torch.optim.AdamW(parameters, lr=lr, weight_decay=weight_decay, foreach=False, fused=False)
+    except TypeError:
+        try:
+            return torch.optim.AdamW(parameters, lr=lr, weight_decay=weight_decay, foreach=False)
+        except TypeError:
+            return torch.optim.AdamW(parameters, lr=lr, weight_decay=weight_decay)
+
+
+def clip_grad_norm_stable(parameters, max_norm: float) -> torch.Tensor:
+    params = list(parameters)
+    try:
+        return torch.nn.utils.clip_grad_norm_(params, max_norm, error_if_nonfinite=True, foreach=False)
+    except TypeError:
+        return torch.nn.utils.clip_grad_norm_(params, max_norm, error_if_nonfinite=True)
 
 
 def main() -> None:
@@ -108,7 +144,7 @@ def main() -> None:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    dataset = load_dataset("openai/gsm8k", "main", split="train")
+    dataset = load_local_gsm8k(Path(args.dataset_dir), args.split)
     rows = [dict(row) for row in dataset]
     if args.max_train_samples is not None:
         rows = rows[: args.max_train_samples]
@@ -121,17 +157,17 @@ def main() -> None:
         collate_fn=lambda batch: collate_batch(batch, tokenizer.pad_token_id),
     )
 
-    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+    dtype = resolve_dtype(args.dtype)
     model = AutoModelForCausalLM.from_pretrained(
         model_dir,
-        torch_dtype=dtype,
+        dtype=dtype,
         trust_remote_code=True,
         device_map={"": 0} if torch.cuda.is_available() else None,
     )
     model.config.use_cache = False
-    if hasattr(model, "gradient_checkpointing_enable"):
+    if args.gradient_checkpointing and hasattr(model, "gradient_checkpointing_enable"):
         model.gradient_checkpointing_enable()
-    if hasattr(model, "enable_input_require_grads"):
+    if args.gradient_checkpointing and hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
 
     lora_config = LoRAConfig(r=args.r, alpha=args.alpha, dropout=args.dropout)
@@ -140,11 +176,8 @@ def main() -> None:
     print(f"Injected LoRA into {len(replaced)} modules")
     print(json.dumps(summary, indent=2))
 
-    optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
-        lr=args.lr,
-        weight_decay=args.weight_decay,
-    )
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = build_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
     total_update_steps = math.ceil(len(train_loader) / args.grad_accum) * args.epochs
     warmup_steps = int(total_update_steps * args.warmup_ratio)
     scheduler = get_cosine_schedule_with_warmup(optimizer, warmup_steps, total_update_steps)
@@ -153,7 +186,9 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     metadata = {
         "model_dir": str(model_dir),
-        "dataset": "openai/gsm8k main train",
+        "dataset": f"local gsm8k main {args.split}",
+        "dataset_dir": str(Path(args.dataset_dir)),
+        "split": args.split,
         "epochs": args.epochs,
         "batch_size": args.batch_size,
         "grad_accum": args.grad_accum,
@@ -177,11 +212,15 @@ def main() -> None:
             batch = {k: v.to(model.device) for k, v in batch.items()}
             outputs = model(**batch)
             loss = outputs.loss / args.grad_accum
+            if not torch.isfinite(loss.detach()):
+                raise FloatingPointError(f"Non-finite loss at epoch={epoch + 1}, step={step}: {loss.item()}")
             loss.backward()
             running_loss += loss.item() * args.grad_accum
 
             if step % args.grad_accum == 0 or step == len(train_loader):
-                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+                grad_norm = clip_grad_norm_stable(trainable_params, 1.0)
+                if not torch.isfinite(grad_norm.detach()):
+                    raise FloatingPointError(f"Non-finite grad norm at epoch={epoch + 1}, step={step}: {grad_norm.item()}")
                 optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
