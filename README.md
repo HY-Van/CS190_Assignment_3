@@ -20,14 +20,6 @@ cd /2022533145/CS190/Assignment_3
 CUDA_VISIBLE_DEVICES=3 python3 train.py
 ```
 
-For experiments that intentionally train on the GSM8K test split, use a separate output directory:
-
-```bash
-CUDA_VISIBLE_DEVICES=3 python3 train.py --split test --output_dir ./outputs/qwen25_7b_gsm8k_lora_test_split
-```
-
-Do not use a model trained on the test split for the official submission.
-
 Default LoRA hyperparameters:
 
 - `r`: 16
